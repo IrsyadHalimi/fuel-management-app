@@ -35,7 +35,7 @@ app.add_middleware(
 )
 
 upload_dir = settings.upload_path
-for sub in ("fuel/flow", "fuel/hm", "fuel/unit", "fuel/do"):
+for sub in ("fuel/flow", "fuel/hm", "fuel/unit", "fuel/do", "fuel/sounding", "fuel/other"):
     (upload_dir / sub).mkdir(parents=True, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=str(upload_dir)), name="uploads")
 

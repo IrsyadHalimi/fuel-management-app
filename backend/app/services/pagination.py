@@ -13,5 +13,5 @@ def paginate_select(
     count_stmt = select(func.count()).select_from(stmt.order_by(None).subquery())
     total = db.scalar(count_stmt) or 0
     offset = (page - 1) * page_size
-    rows = list(db.scalars(stmt.offset(offset).limit(page_size)).all())
+    rows = list(db.scalars(stmt.offset(offset).limit(page_size)).unique().all())
     return rows, total

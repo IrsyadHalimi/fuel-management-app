@@ -1,20 +1,51 @@
-from app.models.master import Department, FillingActivity, FleetUnit, InitialStock, MasterStorage, Site
+from app.models.fuel import (
+    AIScreeningLog,
+    FuelIssueDetail,
+    FuelReceiptDetail,
+    FuelStockLedger,
+    FuelTransaction,
+    FuelTransferDetail,
+    StorageStockTake,
+    TransactionAttachment,
+)
+from app.models.master import (
+    Department,
+    EquipmentModel,
+    EquipmentUnit,
+    FillingActivity,
+    FuelStorage,
+    FuelType,
+    PitLocation,
+    Site,
+    Vendor,
+)
 from app.models.rbac import Permission, RefreshToken, Role, RolePermission, User, UserRole
-from app.models.fuel import AIScreeningLog, FuelTransaction
 
 __all__ = [
+    # Master Data
     "Site",
     "Department",
-    "MasterStorage",
-    "FleetUnit",
-    "InitialStock",
+    "PitLocation",
+    "FuelType",
+    "Vendor",
     "FillingActivity",
+    "FuelStorage",
+    "EquipmentModel",
+    "EquipmentUnit",
+    # RBAC
     "Role",
     "Permission",
     "RolePermission",
     "User",
     "UserRole",
     "RefreshToken",
+    # Fuel Transactions & Inventory
     "FuelTransaction",
+    "FuelIssueDetail",
+    "FuelReceiptDetail",
+    "FuelTransferDetail",
+    "TransactionAttachment",
     "AIScreeningLog",
+    "StorageStockTake",
+    "FuelStockLedger",
 ]

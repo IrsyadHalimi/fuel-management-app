@@ -12,7 +12,7 @@ from app.core.security import (
     verify_password,
 )
 from app.db.session import get_db
-from app.models.master import Department, MasterStorage, Site
+from app.models.master import Department, FuelStorage, Site
 from app.models.rbac import RefreshToken, Role, User, UserRole
 from app.schemas.auth import (
     LoginRequest,
@@ -33,7 +33,7 @@ def serialize_user(db: Session, user: User) -> UserOut:
     ).all()
     site = db.get(Site, user.site_id) if user.site_id else None
     dept = db.get(Department, user.department_id) if user.department_id else None
-    assigned_storage = db.get(MasterStorage, user.assigned_storage_id) if user.assigned_storage_id else None
+    assigned_storage = db.get(FuelStorage, user.assigned_storage_id) if user.assigned_storage_id else None
 
     return UserOut(
         id=user.id,

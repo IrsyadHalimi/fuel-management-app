@@ -1,10 +1,16 @@
+from __future__ import annotations
+
 from datetime import datetime
+from typing import TYPE_CHECKING
 import uuid
 
 from sqlalchemy import Boolean, DateTime, ForeignKey, String, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.session import Base, TimestampMixin, UUIDPrimaryKeyMixin
+
+if TYPE_CHECKING:
+    from app.models.master import Department, FuelStorage, Site
 
 
 class Role(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -17,6 +23,9 @@ class Role(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     permissions: Mapped[list["RolePermission"]] = relationship(
+        back_populates="role", cascade="all, delete-orphan"
+    )
+    user_roles: Mapped[list["UserRole"]] = relationship(
         back_populates="role", cascade="all, delete-orphan"
     )
 
@@ -60,11 +69,17 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Uuid(as_uuid=True), ForeignKey("departments.id", ondelete="SET NULL"), nullable=True, index=True
     )
     assigned_storage_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("master_storages.id", ondelete="SET NULL"), nullable=True, index=True
+        Uuid(as_uuid=True), ForeignKey("fuel_storages.id", ondelete="SET NULL"), nullable=True, index=True
     )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
+    site: Mapped["Site | None"] = relationship(foreign_keys=[site_id])
+    department: Mapped["Department | None"] = relationship(foreign_keys=[department_id])
+    assigned_storage: Mapped["FuelStorage | None"] = relationship(foreign_keys=[assigned_storage_id])
     roles: Mapped[list["UserRole"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    refresh_tokens: Mapped[list["RefreshToken"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
 
@@ -82,11 +97,12 @@ class UserRole(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Uuid(as_uuid=True), ForeignKey("roles.id", ondelete="CASCADE"), nullable=False, index=True
     )
     scope_site_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("sites.id", ondelete="SET NULL"), nullable=True
+        Uuid(as_uuid=True), ForeignKey("sites.id", ondelete="SET NULL"), nullable=True, index=True
     )
 
     user: Mapped["User"] = relationship(back_populates="roles")
-    role: Mapped["Role"] = relationship()
+    role: Mapped["Role"] = relationship(back_populates="user_roles")
+    scope_site: Mapped["Site | None"] = relationship(foreign_keys=[scope_site_id])
 
 
 class RefreshToken(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -99,3 +115,5 @@ class RefreshToken(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     user_agent: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    user: Mapped["User"] = relationship(back_populates="refresh_tokens")

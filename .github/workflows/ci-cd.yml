@@ -1,0 +1,59 @@
+name: CI/CD — FuelFlow (fuel-management-app)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci-backend:
+    name: Test FuelFlow Backend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install backend dependencies
+        working-directory: backend
+        run: |
+          pip install --upgrade pip
+          pip install fastapi "uvicorn[standard]" sqlalchemy alembic psycopg2-binary pydantic pydantic-settings email-validator PyJWT bcrypt cryptography python-multipart pillow pytest httpx
+      - name: Run syntax check
+        working-directory: backend
+        run: python -m compileall -q app
+
+  deploy-oci:
+    name: Deploy FuelFlow Backend to Oracle Cloud
+    needs: [ci-backend]
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy fuel-management-app via SSH
+        env:
+          OCI_HOST: ${{ secrets.OCI_HOST }}
+          OCI_USER: ${{ secrets.OCI_USER }}
+          OCI_PORT: ${{ secrets.OCI_PORT }}
+          OCI_SSH_KEY: ${{ secrets.OCI_SSH_KEY }}
+        run: |
+          if [ -z "$OCI_HOST" ] || [ -z "$OCI_SSH_KEY" ]; then
+            echo "::notice::Skipping OCI CD deploy because OCI_HOST or OCI_SSH_KEY secret is not configured yet."
+            exit 0
+          fi
+          mkdir -p ~/.ssh
+          printf '%s\n' "$OCI_SSH_KEY" > ~/.ssh/oci_deploy
+          chmod 600 ~/.ssh/oci_deploy
+          ssh -i ~/.ssh/oci_deploy \
+            -p "${OCI_PORT:-22}" \
+            -o StrictHostKeyChecking=accept-new \
+            -o ConnectTimeout=15 \
+            "${OCI_USER:-ubuntu}@${OCI_HOST}" \
+            "bash /opt/mining-platform/mining-platform-gateway/deploy/oracle-cloud/deploy-service.sh fuel"

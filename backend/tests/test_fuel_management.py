@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -35,7 +35,7 @@ def test_health_and_auth_rbac(client: TestClient):
     assert me.status_code == 200
     assert "*" in me.json()["permissions"]
 
-    # Fuelman cannot access RBAC or delete transactions
+    # Fuel operator cannot access reports or delete transactions
     fm_hdr = _login(client, "fuelman1@mining.co.id")
     fm_me = client.get("/api/v1/auth/me", headers=fm_hdr).json()
     assert "fuel:create" in fm_me["permissions"]
@@ -43,72 +43,168 @@ def test_health_and_auth_rbac(client: TestClient):
     assert client.get("/api/v1/reports/unit_consumption", headers=fm_hdr).status_code == 403
 
 
-def test_fuel_transaction_lifecycle_and_validation(client: TestClient):
+def test_normalized_masters_endpoints(client: TestClient):
+    admin_hdr = _login(client, "admin@mining.co.id")
+
+    for path in (
+        "/api/v1/masters/sites",
+        "/api/v1/masters/pit-locations",
+        "/api/v1/masters/fuel-types",
+        "/api/v1/masters/vendors",
+        "/api/v1/masters/storages",
+        "/api/v1/masters/equipment-models",
+        "/api/v1/masters/units",
+        "/api/v1/masters/stock-takes",
+        "/api/v1/masters/activities",
+    ):
+        res = client.get(path, headers=admin_hdr)
+        assert res.status_code == 200, f"GET {path} failed: {res.text}"
+
+
+def test_fuel_transaction_issue_validate_void_and_ledger(client: TestClient):
     admin_hdr = _login(client, "admin@mining.co.id")
 
     storages = client.get("/api/v1/masters/storages", headers=admin_hdr).json()["items"]
     units = client.get("/api/v1/masters/units", headers=admin_hdr).json()["items"]
     pit50 = next(s for s in storages if s["storage_code"] == "PIT50L")
-    hd01 = next(u for u in units if u["code_sap"] == "HD785-01")
+    hd01 = next(u for u in units if u["sap_code"] == "HD785-01")
 
-    start_fm = pit50["current_flowmeter_reading"]
-    prev_hm = hd01["last_hm"]
+    start_fm = pit50["current_flow_meter"]
+    prev_hm = hd01["current_hour_meter"]
+    today = date.today()
+    ts_night = datetime(today.year, today.month, today.day, 2, 30, tzinfo=timezone.utc)
 
-    # 1. Create OFI transaction (Night shift before 06:00 -> mining_date is previous day)
+    # 1. Create ISSUE transaction (Night shift 02:30 -> mining_date is previous day)
     create_res = client.post(
         "/api/v1/transactions",
         headers=admin_hdr,
         json={
-            "trx_type": "OFI",
-            "filling_activity": "OFI",
-            "trx_date": date.today().isoformat(),
-            "jam_isi": "02:30",
+            "transaction_type": "ISSUE",
+            "activity_code": "OFI",
             "storage_id": pit50["id"],
-            "unit_id": hd01["id"],
-            "qty_liters": 500.0,
+            "transaction_at": ts_night.isoformat(),
+            "quantity_liters": 500.0,
             "flow_meter_start": start_fm,
             "flow_meter_end": start_fm + 500.0,
-            "last_hm": prev_hm,
-            "hm_km_unit": prev_hm + 8.0,
-            "fuelman_name": "Pytest Operator",
+            "operator_name": "Pytest Operator",
+            "issue_detail": {
+                "equipment_unit_id": hd01["id"],
+                "previous_hour_meter": prev_hm,
+                "current_hour_meter": prev_hm + 8.0,
+                "equipment_operator_name": "Driver A",
+            },
+            "attachments": [
+                {
+                    "attachment_type": "FLOW_METER",
+                    "file_url": "/uploads/fuel/flow/pytest_sample.jpg",
+                    "file_name": "pytest_sample.jpg",
+                }
+            ],
         },
     )
     assert create_res.status_code == 201, create_res.text
     trx = create_res.json()
-    assert trx["transaction_code"].startswith("OFI-")
+    assert trx["transaction_code"].startswith("ISS-")
+    assert trx["stock_direction"] == "OUT"
     assert trx["shift"] == "NIGHT"
-    assert trx["hm_delta"] == 8.0
-    assert trx["fuel_rate_l_per_hm"] == 62.5
-    assert trx["screening_status"] == "Pending"
+    assert trx["validation_status"] == "PENDING"
+    assert trx["issue_detail"]["hour_meter_delta"] == 8.0
+    assert trx["issue_detail"]["fuel_rate_l_per_hm"] == 62.5
+    assert len(trx["attachments"]) == 1
 
-    # 2. Validate screening status
+    # 2. Check ledger entry was posted (-500 L)
+    ledger_res = client.get(f"/api/v1/transactions/{trx['id']}/ledger", headers=admin_hdr)
+    assert ledger_res.status_code == 200
+    assert len(ledger_res.json()) == 1
+    assert ledger_res.json()[0]["delta_liters"] == -500.0
+
+    # 3. Validate transaction
     val_res = client.post(
         f"/api/v1/transactions/{trx['id']}/validate",
         headers=admin_hdr,
         json={
-            "screening_status": "Validated",
-            "final_flow_value": start_fm + 500.0,
-            "final_hm_value": prev_hm + 8.0,
-            "remarks_validator": "Verified by pytest",
+            "validation_status": "VALIDATED",
+            "verified_flow_meter": start_fm + 500.0,
+            "verified_hour_meter": prev_hm + 8.0,
+            "validator_notes": "Verified by pytest",
         },
     )
-    assert val_res.status_code == 200
-    assert val_res.json()["screening_status"] == "Validated"
+    assert val_res.status_code == 200, val_res.text
+    assert val_res.json()["validation_status"] == "VALIDATED"
 
-    # 3. Export CSV
+    # 4. Void transaction -> appends compensating +500 L VOID_REVERSAL ledger entry
+    void_res = client.post(
+        f"/api/v1/transactions/{trx['id']}/void",
+        headers=admin_hdr,
+        json={"void_reason": "Duplicate entry test reversal"},
+    )
+    assert void_res.status_code == 200, void_res.text
+    assert void_res.json()["lifecycle_status"] == "VOIDED"
+
+    ledger_after_void = client.get(f"/api/v1/transactions/{trx['id']}/ledger", headers=admin_hdr).json()
+    assert len(ledger_after_void) == 2
+    assert sum(e["delta_liters"] for e in ledger_after_void) == 0.0
+
+    # 5. Export CSV
     csv_res = client.get("/api/v1/transactions/export/csv", headers=admin_hdr)
     assert csv_res.status_code == 200
     assert "Transaction Code" in csv_res.text
 
-    # 4. Cleanup test transaction
+    # 6. Cleanup test transaction
     del_res = client.delete(f"/api/v1/transactions/{trx['id']}", headers=admin_hdr)
     assert del_res.status_code == 200
+
+
+def test_paired_transfer_and_transit_loss(client: TestClient):
+    admin_hdr = _login(client, "admin@mining.co.id")
+    storages = client.get("/api/v1/masters/storages", headers=admin_hdr).json()["items"]
+    jetty = next(s for s in storages if s["storage_code"] == "JETTY")
+    pit55 = next(s for s in storages if s["storage_code"] == "PIT55")
+    now = datetime.now(timezone.utc)
+
+    tfo = client.post(
+        "/api/v1/transactions",
+        headers=admin_hdr,
+        json={
+            "transaction_type": "TRANSFER_OUT",
+            "activity_code": "TFO",
+            "storage_id": jetty["id"],
+            "transaction_at": now.isoformat(),
+            "quantity_liters": 5000.0,
+            "transfer_detail": {"counterparty_storage_id": pit55["id"]},
+        },
+    )
+    assert tfo.status_code == 201, tfo.text
+    tfo_data = tfo.json()
+
+    tfi = client.post(
+        "/api/v1/transactions",
+        headers=admin_hdr,
+        json={
+            "transaction_type": "TRANSFER_IN",
+            "activity_code": "TFI",
+            "storage_id": pit55["id"],
+            "transaction_at": now.isoformat(),
+            "quantity_liters": 4960.0,
+            "transfer_detail": {
+                "counterparty_storage_id": jetty["id"],
+                "paired_transaction_id": tfo_data["id"],
+            },
+        },
+    )
+    assert tfi.status_code == 201, tfi.text
+    tfi_data = tfi.json()
+    assert tfi_data["transfer_detail"]["paired_transaction_id"] == tfo_data["id"]
+    assert tfi_data["transfer_detail"]["transit_loss_liters"] == 40.0
+
+    # Cleanup
+    assert client.delete(f"/api/v1/transactions/{tfi_data['id']}", headers=admin_hdr).status_code == 200
+    assert client.delete(f"/api/v1/transactions/{tfo_data['id']}", headers=admin_hdr).status_code == 200
 
 
 def test_kpi_summary_and_all_eight_fuel_reports(client: TestClient):
     admin_hdr = _login(client, "admin@mining.co.id")
 
-    # KPI Summary
     kpi = client.get("/api/v1/kpi/summary", headers=admin_hdr)
     assert kpi.status_code == 200, kpi.text
     body = kpi.json()
@@ -120,7 +216,6 @@ def test_kpi_summary_and_all_eight_fuel_reports(client: TestClient):
     assert len(body["top_consumers"]) > 0
     assert len(body["suspicious_alerts"]) >= 1
 
-    # All 8 Fuel Reports
     types_res = client.get("/api/v1/reports/types", headers=admin_hdr)
     assert types_res.status_code == 200
     report_ids = [item["id"] for item in types_res.json()["items"]]
@@ -131,7 +226,6 @@ def test_kpi_summary_and_all_eight_fuel_reports(client: TestClient):
         assert rep.status_code == 200, f"Report {rid} failed: {rep.text}"
         assert "rows" in rep.json()
 
-    # Balance CSV export
     rep_csv = client.get("/api/v1/reports/multi_station_fuel_balance/export/csv", headers=admin_hdr)
     assert rep_csv.status_code == 200
     assert "Total Closing Stock" in rep_csv.text
@@ -148,7 +242,6 @@ def test_embedded_meter_ai_models_and_live_inference(client: TestClient):
     assert status_data["models"]["hm_sequence"]["present"] is True
     assert status_data["ready"] is True
 
-    # Test real YOLOv8 + TotalizerCRNN inference on a sample flowmeter image if present
     flow_samples = list(Path(r"D:\newprojects\smj-github\meter-ai\test-images").glob("*.jpg"))
     if flow_samples:
         sample = flow_samples[0]
@@ -163,7 +256,6 @@ def test_embedded_meter_ai_models_and_live_inference(client: TestClient):
         assert data["engine"] == "Meter-AI-Embedded-YOLOv8-CRNN"
         assert data["latency_ms"] > 0
 
-    # Test real YOLOv8 + HourMeterCRNN inference on a sample HM image if present
     hm_samples = list(Path(r"D:\newprojects\smj-github\meter-ai\dataset-hm-exca\images").glob("*.jpg"))
     if hm_samples:
         sample = hm_samples[0]
